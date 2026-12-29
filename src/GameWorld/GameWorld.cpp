@@ -12,6 +12,7 @@ namespace {
 constexpr std::array BIRD_CYCLE{BirdKind::RED_BIRD, BirdKind::YELLOW_BIRD, BirdKind::BLUE_BIRD,
                                 BirdKind::BLACK_BIRD};
 constexpr int UNUSED_BIRD_POINTS = 10000;
+constexpr int NEXT_BIRD_DELAY = SecondsToTicks(2.0f);
 constexpr int SETTLED_TICKS = SecondsToTicks(0.75f);
 } // namespace
 
@@ -73,6 +74,17 @@ void GameWorld::SpawnNextBird() {
     auto bird = std::make_shared<Bird>(*this, kind, m_campaign.BirdType(kind));
     m_currentBird = bird;
     AddObject(bird);
+}
+
+void GameWorld::UpdateBirdDelay() {
+    if (!m_currentBird.expired() || m_queue.empty())
+        return;
+    if (m_birdDelayTicks == 0) {
+        m_birdDelayTicks = NEXT_BIRD_DELAY;
+        return;
+    }
+    if (--m_birdDelayTicks == 0)
+        SpawnNextBird();
 }
 
 int GameWorld::RemainingBirds() const {
@@ -221,7 +233,7 @@ LevelStatus GameWorld::Update() {
     SimulateTurn();
     UpdateLevelResult();
     if (m_result == LevelStatus::ONGOING)
-        SpawnNextBird();
+        UpdateBirdDelay();
     return m_result;
 }
 
@@ -287,6 +299,7 @@ void GameWorld::CleanUp() {
     m_result = LevelStatus::ONGOING;
     m_stars = 0;
     m_stillTicks = 0;
+    m_birdDelayTicks = 0;
     m_byBody.clear();
     m_pending.clear();
     m_objects.clear();

@@ -12,6 +12,9 @@ constexpr float BLAST_DAMAGE = 140.0f;
 constexpr float BLAST_SPEED = 18.0f;
 constexpr int FUSE_TIME = SecondsToTicks(0.5f);
 constexpr int FLIGHT_TIMEOUT = SecondsToTicks(12);
+constexpr int SLOW_ROLL_TIMEOUT = SecondsToTicks(3);
+constexpr float SLOW_ROLL_SPEED = 5.0f;
+constexpr float OBSTACLE_CLEARANCE = 240.0f;
 constexpr int REST_TIME = SecondsToTicks(0.5f);
 
 static BodySpec CreateReadyBirdBody(const ObjectType &type, Vector2 sling) {
@@ -126,9 +129,28 @@ void Bird::Update() {
         return;
     }
     ++m_age;
-    m_stillTicks = m_state == State::Hit && !Physics::Moving(Body()) ? m_stillTicks + 1 : 0;
-    if (IsOutOfBounds() || m_age >= FLIGHT_TIMEOUT || m_stillTicks >= REST_TIME)
+    if (m_state == State::Hit)
+        UpdateRestTimers();
+    if (IsOutOfBounds() || m_age >= FLIGHT_TIMEOUT || m_stillTicks >= REST_TIME ||
+        (m_slowRollingTicks >= SLOW_ROLL_TIMEOUT && IsClearOfObstacles()))
         m_state = State::Done;
+}
+
+void Bird::UpdateRestTimers() {
+    m_stillTicks = Physics::Moving(Body()) ? 0 : m_stillTicks + 1;
+    const auto velocity = Velocity();
+    const bool rollingSlowly = std::hypot(velocity.x, velocity.y) <= SLOW_ROLL_SPEED;
+    m_slowRollingTicks = rollingSlowly ? m_slowRollingTicks + 1 : 0;
+}
+
+bool Bird::IsClearOfObstacles() const {
+    const auto &nearby = m_world.PhysicsWorld().QueryCircle(Position(), OBSTACLE_CLEARANCE);
+    for (const auto body : nearby) {
+        const auto object = m_world.FindBody(body).lock();
+        if (object && !object->IsDead() && object->Layer() != LayerID::BIRD)
+            return false;
+    }
+    return true;
 }
 
 bool Bird::IsOutOfBounds() const {

@@ -25,6 +25,8 @@ private:
     void SpawnSplitBird(float angle);
     void Explode();
     void ApplyBlastToObstacle(BodyId body, Vector2 center);
+    void UpdateRestTimers();
+    bool IsClearOfObstacles() const;
     bool IsOutOfBounds() const;
 
     enum class State { Ready, Flying, Hit, Done };
@@ -34,5 +36,6 @@ private:
     bool m_usedAbility = false;
     int m_fuseTicks = 0;
     int m_age = 0;
+    int m_slowRollingTicks = 0;
     int m_stillTicks = 0;
 };

@@ -55,6 +55,7 @@ private:
     void CreateObstacles();
     void SettleObstacles();
     void SpawnNextBird();
+    void UpdateBirdDelay();
     void TrackRemainingBird();
     void SimulateTurn();
     void DispatchImpacts();
@@ -80,5 +81,6 @@ private:
     int m_score = 0;
     int m_stars = 0;
     int m_stillTicks = 0;
+    int m_birdDelayTicks = 0;
     bool m_updating = false;
 };

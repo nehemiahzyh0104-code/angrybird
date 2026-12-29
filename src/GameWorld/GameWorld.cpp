@@ -1,38 +1,15 @@
 #include "GameWorld/GameWorld.hpp"
-#include "Framework/LevelView.hpp"
-#include "Framework/Resources.hpp"
-#include "GameObject/GameObject.hpp"
+#include "GameObject/Bird.hpp"
+#include "GameObject/Obstacle.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <raymath.h>
 #include <stdexcept>
 #include <utility>
 
 namespace {
-// The starter presents the authored positions. Only bodies with gameplay implemented should move.
-class PreviewObject final : public GameObject {
-public:
-    PreviewObject(GameWorld &world, const ObjectType &type, LayerID layer, Vector2 position,
-                  float angle)
-        : GameObject(world, layer, PreviewBody(type, position, angle)), m_sprite(type.sprite) {}
-    void Update() override {}
-    bool IsDead() const override { return false; }
-    void Draw() const override {
-        Resources::Instance().DrawAnchored(m_sprite, Position(), Angle());
-    }
-
-private:
-    static BodySpec PreviewBody(const ObjectType &type, Vector2 position, float angle) {
-        auto spec = type.body;
-        spec.position = position;
-        spec.angle = angle;
-        // Preview only. For gameplay preserve type.body.dynamic; enabled is a separate flag.
-        spec.dynamic = false;
-        return spec;
-    }
-    std::string_view m_sprite;
-};
+constexpr int UNUSED_BIRD_POINTS = 10000;
+constexpr int SETTLED_TICKS = SecondsToTicks(0.75f);
 } // namespace
 
 GameWorld::~GameWorld() { CleanUp(); }
@@ -58,22 +35,163 @@ void GameWorld::Open(std::string_view id) {
     CleanUp();
     m_level = std::move(next);
     m_physics.Reset(m_level.gravity);
-    m_camera = {{SCREEN_WIDTH / 2.0f, SCREEN_HEIGHT / 2.0f},
-                {m_level.sling.x + 150, m_level.ground - 150},
-                0,
-                1.58f};
-    ClampCamera();
-    for (const auto &entry : m_level.objects) {
-        const auto layer =
-            entry.type->material == BlockMaterial::PIG ? LayerID::PIG : LayerID::STRUCTURE;
-        AddObject(std::make_shared<PreviewObject>(*this, *entry.type, layer, entry.position,
-                                                  entry.angle));
+    CreateObstacles();
+    SettleObstacles();
+
+    m_queue.assign(m_level.birds.begin(), m_level.birds.end());
+    SpawnNextBird();
+    m_interface.Initialize(*this);
+}
+
+void GameWorld::CreateObstacles() {
+    for (const auto &entry : m_level.objects)
+        AddObject(std::make_shared<Obstacle>(*this, entry));
+}
+
+void GameWorld::SettleObstacles() {
+    constexpr int settleTicks = SecondsToTicks(0.5f);
+    for (int tick = 0; tick < settleTicks; ++tick)
+        m_physics.Step();
+}
+
+ActionResult GameWorld::RequestOpen(std::string_view id) {
+    const auto &levels = m_campaign.Levels();
+    if (std::find(levels.begin(), levels.end(), id) == levels.end())
+        return {"RequestOpen: unknown level"};
+    m_requestedLevel = id;
+    return {};
+}
+
+void GameWorld::SpawnNextBird() {
+    if (m_queue.empty() || !m_currentBird.expired())
+        return;
+    const auto kind = m_queue.front();
+    m_queue.pop_front();
+    auto bird = std::make_shared<Bird>(*this, kind, m_campaign.BirdType(kind));
+    m_currentBird = bird;
+    AddObject(bird);
+}
+
+int GameWorld::RemainingBirds() const {
+    const auto bird = m_currentBird.lock();
+    return static_cast<int>(m_queue.size()) + (bird && bird->IsReady() ? 1 : 0);
+}
+
+ActionResult GameWorld::MoveReadyBird(Vector2 position) {
+    if (m_result != LevelStatus::ONGOING)
+        return {"MoveReadyBird: level has ended"};
+    auto bird = m_currentBird.lock();
+    if (!bird)
+        return {"MoveReadyBird: no current bird"};
+    if (!bird->IsReady())
+        return {"MoveReadyBird: bird already launched"};
+    if (!std::isfinite(position.x) || !std::isfinite(position.y))
+        return {"MoveReadyBird: invalid position"};
+    bird->MoveTo(position);
+    return {};
+}
+
+ActionResult GameWorld::LaunchBird(Vector2 velocity) {
+    if (m_result != LevelStatus::ONGOING)
+        return {"LaunchBird: level has ended"};
+    auto bird = m_currentBird.lock();
+    if (!bird)
+        return {"LaunchBird: no current bird"};
+    return bird->Launch(velocity);
+}
+
+ActionResult GameWorld::TryUseAbility() {
+    if (m_result != LevelStatus::ONGOING)
+        return {"TryUseAbility: level has ended"};
+    auto bird = m_currentBird.lock();
+    if (!bird)
+        return {"TryUseAbility: no current bird"};
+    return bird->TryUseAbility();
+}
+
+ActionResult GameWorld::WeakenPigs() {
+    if (m_result != LevelStatus::ONGOING)
+        return {"WeakenPigs: level has ended"};
+    for (const auto &object : m_objects) {
+        auto *pig = dynamic_cast<Obstacle *>(object.get());
+        if (pig && pig->IsPig() && pig->Health() > 1)
+            pig->Damage(pig->Health() - 1);
     }
-    for (std::size_t i = 0; i < m_level.birds.size(); ++i) {
-        const auto &type = m_campaign.BirdType(m_level.birds[i]);
-        AddObject(std::make_shared<PreviewObject>(
-            *this, type, LayerID::BIRD, i == 0 ? m_level.sling : m_level.birdStarts[i], 0));
+    return {};
+}
+
+ActionResult GameWorld::KeepOneBird() {
+    if (m_result != LevelStatus::ONGOING)
+        return {"KeepOneBird: level has ended"};
+    if (m_currentBird.expired() && m_queue.empty())
+        return {"KeepOneBird: no birds remaining"};
+    if (!m_currentBird.expired())
+        m_queue.clear();
+    else if (m_queue.size() > 1)
+        m_queue.resize(1);
+    return {};
+}
+
+ActionResult GameWorld::CycleReadyBird(bool dragging) {
+    if (m_result != LevelStatus::ONGOING)
+        return {"CycleReadyBird: level has ended"};
+    if (m_updating)
+        return {"CycleReadyBird: object update in progress"};
+    if (dragging)
+        return {"CycleReadyBird: drag in progress"};
+    auto bird = m_currentBird.lock();
+    if (!bird)
+        return {"CycleReadyBird: no current bird"};
+    if (!bird->IsReady())
+        return {"CycleReadyBird: bird already launched"};
+    const auto kind =
+        bird->Kind() == BirdKind::RED_BIRD ? BirdKind::YELLOW_BIRD : BirdKind::RED_BIRD;
+    m_byBody.erase(Physics::Key(bird->Body()));
+    m_objects.remove(bird);
+    m_currentBird.reset();
+    m_queue.push_front(kind);
+    SpawnNextBird();
+    return {};
+}
+
+void GameWorld::AddScore(int points) {
+    if (m_result == LevelStatus::ONGOING)
+        m_score += points;
+}
+
+bool GameWorld::HasLivingPigs() const {
+    for (const auto &object : m_objects) {
+        const auto *obstacle = dynamic_cast<const Obstacle *>(object.get());
+        if (obstacle && obstacle->IsPig() && !obstacle->IsDead())
+            return true;
     }
+    return false;
+}
+
+bool GameWorld::IsSceneMoving() const {
+    return std::any_of(m_objects.begin(), m_objects.end(),
+                       [](const auto &object) { return Physics::Moving(object->Body()); });
+}
+
+void GameWorld::CompleteVictory() {
+    AddScore(RemainingBirds() * UNUSED_BIRD_POINTS);
+    m_stars = 1 + (m_score >= m_level.starLimits[0]) + (m_score >= m_level.starLimits[1]);
+    m_result = LevelStatus::VICTORY;
+}
+
+void GameWorld::CheckForDefeat() {
+    if (!m_currentBird.expired() || !m_queue.empty())
+        return;
+    m_stillTicks = IsSceneMoving() ? 0 : m_stillTicks + 1;
+    if (m_stillTicks >= SETTLED_TICKS)
+        m_result = LevelStatus::DEFEAT;
+}
+
+void GameWorld::UpdateLevelResult() {
+    if (!HasLivingPigs())
+        CompleteVictory();
+    else
+        CheckForDefeat();
 }
 
 void GameWorld::AddObject(std::shared_ptr<GameObject> object) {
@@ -87,79 +205,74 @@ std::weak_ptr<GameObject> GameWorld::FindBody(BodyId id) const {
 }
 
 LevelStatus GameWorld::Update() {
-    auto &manager = GameManager::Instance();
-    if (GetKeyDown(KeyCode::ESCAPE))
-        manager.RequestExit();
-    if (GetKeyDown(KeyCode::F1)) {
-        m_lastCheck = 1;
-        const float middle = (m_level.sling.x + m_level.castle.x) / 2;
-        m_camera.target.x = m_camera.target.x < middle ? m_level.castle.x : m_level.sling.x + 150;
+    if (!m_requestedLevel.empty()) {
+        Open(m_requestedLevel);
+        return m_result;
     }
-    if (GetKeyDown(KeyCode::F2))
-        m_lastCheck = 2;
-    if (GetKeyDown(KeyCode::F3))
-        m_lastCheck = 3;
-    if (GetKeyDown(KeyCode::F4))
-        m_lastCheck = 4;
-    const float pan = ((GetKey(KeyCode::RIGHT) ? 1 : 0) - (GetKey(KeyCode::LEFT) ? 1 : 0)) * 6;
-    m_camera.target.x += pan / m_camera.zoom;
-    m_camera.zoom =
-        std::clamp(m_camera.zoom * std::pow(1.15f, manager.GetMouseWheel()), 0.84f, 2.95f);
-    ClampCamera();
-    // Use GetMouseWorldPosition() after applying this tick's camera changes.
+    m_interface.Update(*this);
+    if (!m_requestedLevel.empty() || m_result != LevelStatus::ONGOING)
+        return m_result;
 
+    SimulateTurn();
+    UpdateLevelResult();
+    if (m_result == LevelStatus::ONGOING)
+        SpawnNextBird();
+    return m_result;
+}
+
+void GameWorld::SimulateTurn() {
     m_updating = true;
     m_physics.Step();
+    DispatchImpacts();
+    UpdateObjects();
+    m_updating = false;
+    m_objects.splice(m_objects.end(), m_pending);
+    RemoveDeadObjects();
+}
+
+void GameWorld::DispatchImpacts() {
     for (const auto &impact : m_physics.Impacts()) {
-        const auto a = FindBody(impact.first).lock(), b = FindBody(impact.second).lock();
-        const bool liveA = a && !a->IsDead(), liveB = b && !b->IsDead();
-        if (liveA)
-            a->OnImpact(impact, liveB ? b.get() : nullptr);
-        if (liveB)
-            b->OnImpact(impact, liveA ? a.get() : nullptr);
+        const auto first = FindBody(impact.first).lock();
+        const auto second = FindBody(impact.second).lock();
+        const bool firstAlive = first && !first->IsDead();
+        const bool secondAlive = second && !second->IsDead();
+        if (firstAlive)
+            first->OnImpact(impact, secondAlive ? second.get() : nullptr);
+        if (secondAlive)
+            second->OnImpact(impact, firstAlive ? first.get() : nullptr);
     }
+}
+
+void GameWorld::UpdateObjects() {
     for (const auto &object : m_objects)
         if (!object->IsDead())
             object->Update();
-    m_updating = false;
-    m_objects.splice(m_objects.end(), m_pending);
+}
+
+void GameWorld::RemoveDeadObjects() {
     m_objects.remove_if([this](const auto &object) {
         if (!object->IsDead())
             return false;
+        if (object == m_currentBird.lock())
+            m_currentBird.reset();
         m_byBody.erase(Physics::Key(object->Body()));
         return true;
     });
-    // GameManager keeps ticking regardless of the result. Store scene state in GameWorld.
-    return LevelStatus::ONGOING;
 }
 
 void GameWorld::CleanUp() {
     // GameObject destructors destroy their bodies, so release both lists before Clear().
+    m_currentBird.reset();
+    m_queue.clear();
+    m_requestedLevel.clear();
+    m_result = LevelStatus::ONGOING;
+    m_stars = 0;
+    m_stillTicks = 0;
     m_byBody.clear();
     m_pending.clear();
     m_objects.clear();
     m_physics.Clear();
     m_level = {};
-    m_lastCheck = 0;
+    m_score = 0;
     m_updating = false;
-}
-
-void GameWorld::ClampCamera() { ClampLevelCamera(m_camera, m_level.bounds); }
-
-void GameWorld::DrawBackground() const {
-    DrawLevelBackdrop(m_level, m_camera);
-    Resources::Instance().DrawAnchored("SLING_SHOT_01_BACK", m_level.sling);
-}
-
-void GameWorld::DrawForeground() const {
-    BeginMode2D(m_camera);
-    Resources::Instance().DrawAnchored("SLING_SHOT_01_FRONT", m_level.sling);
-    EndMode2D();
-    DrawRectangle(0, 0, SCREEN_WIDTH, 78, Fade({35, 35, 26, 255}, 0.82f));
-    DrawText(TextFormat("CS100 HW7  |  ANGRY BIRDS STARTER  |  %s", m_level.title.c_str()), 21, 12,
-             25, RAYWHITE);
-    DrawText("Arrow keys to pan  /  Scroll to zoom  /  F1 to view the pigs  /  Esc to exit", 22, 46,
-             17, RAYWHITE);
-    if (m_lastCheck != 0)
-        DrawText(TextFormat("F%d", m_lastCheck), SCREEN_WIDTH - 65, 15, 26, GOLD);
 }

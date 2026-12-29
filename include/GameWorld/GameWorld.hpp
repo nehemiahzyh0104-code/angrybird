@@ -1,32 +1,50 @@
 #pragma once
 
 #include "Framework/LevelData.hpp"
-#include "Framework/WorldBase.hpp"
+#include "GameInterface/GameInterface.hpp"
+#include "GameInterface/GameWorldPort.hpp"
 
+#include <deque>
 #include <list>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 
 class GameObject;
+class Bird;
 
-class GameWorld final : public WorldBase {
+class GameWorld final : public GameWorldPort {
 public:
     ~GameWorld() override;
     void Init() override;
     LevelStatus Update() override;
     void CleanUp() override;
-    void DrawBackground() const override;
-    void DrawForeground() const override;
-    Camera2D Camera() const override { return m_camera; }
+    void DrawBackground() const override { m_interface.DrawBackground(*this); }
+    void DrawForeground() const override { m_interface.DrawForeground(*this); }
+    Camera2D Camera() const override { return m_interface.Camera(); }
     bool ShowObjects() const override { return true; }
 
-    // Screen coordinates are logical pixels, not raw window coordinates.
-    Vector2 ScreenToWorld(Vector2 point) const { return GetScreenToWorld2D(point, Camera()); }
-    Vector2 WorldToScreen(Vector2 point) const { return GetWorldToScreen2D(point, Camera()); }
-    Vector2 GetMouseWorldPosition() const { return ScreenToWorld(GetMousePosition()); }
+    const LevelData &Level() const override { return m_level; }
+    const std::vector<std::string> &AvailableLevels() const override { return m_campaign.Levels(); }
+    const std::deque<BirdKind> &WaitingBirds() const override { return m_queue; }
+    const ObjectType &BirdType(BirdKind kind) const override { return m_campaign.BirdType(kind); }
 
-    const LevelData &Level() const { return m_level; }
+    int GetScore() const override { return m_score; }
+    int GetStars() const override { return m_stars; }
+    LevelStatus GetResult() const override { return m_result; }
+    int RemainingBirds() const override;
+    std::weak_ptr<const Bird> CurrentBird() const override { return m_currentBird; }
+    ActionResult MoveReadyBird(Vector2 position) override;
+    ActionResult LaunchBird(Vector2 velocity) override;
+    ActionResult TryUseAbility() override;
+    ActionResult WeakenPigs() override;
+    ActionResult KeepOneBird() override;
+    ActionResult CycleReadyBird(bool dragging) override;
+    ActionResult RequestOpen(std::string_view id) override;
+    ActionResult RequestRestart() override { return RequestOpen(m_level.id); }
+    void AddScore(int points);
+
     Physics &PhysicsWorld() { return m_physics; }
     void AddObject(std::shared_ptr<GameObject> object);
     std::weak_ptr<GameObject> FindBody(BodyId id) const;
@@ -34,14 +52,32 @@ public:
 private:
     // Call between ticks or at the start of Update, never from an object callback.
     void Open(std::string_view id);
-    void ClampCamera();
+    void CreateObstacles();
+    void SettleObstacles();
+    void SpawnNextBird();
+    void SimulateTurn();
+    void DispatchImpacts();
+    void UpdateObjects();
+    void RemoveDeadObjects();
+
+    bool HasLivingPigs() const;
+    bool IsSceneMoving() const;
+    void CompleteVictory();
+    void CheckForDefeat();
+    void UpdateLevelResult();
 
     Campaign m_campaign;
     LevelData m_level;
     Physics m_physics;
     std::list<std::shared_ptr<GameObject>> m_objects, m_pending;
     std::unordered_map<std::uint64_t, std::weak_ptr<GameObject>> m_byBody;
-    Camera2D m_camera{};
-    int m_lastCheck = 0;
+    GameInterface m_interface;
+    std::weak_ptr<Bird> m_currentBird;
+    std::deque<BirdKind> m_queue;
+    std::string m_requestedLevel;
+    LevelStatus m_result = LevelStatus::ONGOING;
+    int m_score = 0;
+    int m_stars = 0;
+    int m_stillTicks = 0;
     bool m_updating = false;
 };

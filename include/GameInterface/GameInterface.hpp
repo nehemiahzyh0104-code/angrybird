@@ -6,6 +6,7 @@ class GameInterface {
 public:
     void Initialize(const GameWorldPort &world);
     void Update(GameWorldPort &world);
+    bool IsSelectingLevel() const { return m_selectingLevel; }
     Camera2D Camera() const { return m_camera; }
     void DrawBackground(const GameWorldPort &world) const;
     void DrawForeground(const GameWorldPort &world) const;

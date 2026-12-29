@@ -3,6 +3,7 @@
 #include "GameObject/Obstacle.hpp"
 #include "GameWorld/GameWorld.hpp"
 
+#include <array>
 #include <cmath>
 
 constexpr float YELLOW_BOOST = 1.8f;
@@ -11,7 +12,8 @@ constexpr float BLAST_RADIUS = 150.0f;
 constexpr float BLAST_DAMAGE = 140.0f;
 constexpr float BLAST_SPEED = 18.0f;
 constexpr int FUSE_TIME = SecondsToTicks(0.5f);
-constexpr int FLIGHT_TIMEOUT = SecondsToTicks(12);
+constexpr std::array FUSE_FRAMES{"BIRD_GREY_1", "BIRD_GREY_2", "BIRD_GREY_3"};
+constexpr int FLIGHT_TIMEOUT = SecondsToTicks(5);
 constexpr int SLOW_ROLL_TIMEOUT = SecondsToTicks(3);
 constexpr float SLOW_ROLL_SPEED = 5.0f;
 constexpr float OBSTACLE_CLEARANCE = 240.0f;
@@ -61,6 +63,8 @@ ActionResult Bird::TryUseAbility() {
     default:
         return {"TryUseAbility: bird has no active ability"};
     }
+    const auto sound = m_kind == BirdKind::BLUE_BIRD ? "special group.wav" : m_type.specialSound;
+    m_world.Effects().PlaySound(sound, 0.65f);
     m_usedAbility = true;
     return {};
 }
@@ -91,6 +95,8 @@ void Bird::SpawnSplitBird(float angle) {
 void Bird::Explode() {
     m_state = State::Done;
     const auto center = Position();
+    m_world.ShowExplosion(center, BLAST_RADIUS);
+    m_world.Effects().ScatterFeathers(m_kind, center);
     const auto &nearby = m_world.PhysicsWorld().QueryCircle(center, BLAST_RADIUS);
     for (const auto body : nearby)
         ApplyBlastToObstacle(body, center);
@@ -117,6 +123,7 @@ void Bird::OnImpact(const Impact &, const GameObject *) {
     if (m_state != State::Flying)
         return;
     m_state = State::Hit;
+    m_world.Effects().PlaySound(m_type.hitSound, 0.5f);
     if (m_kind == BirdKind::BLACK_BIRD)
         m_fuseTicks = FUSE_TIME;
 }
@@ -124,16 +131,23 @@ void Bird::OnImpact(const Impact &, const GameObject *) {
 void Bird::Update() {
     if (IsReady() || IsDead())
         return;
-    if (m_fuseTicks > 0 && --m_fuseTicks == 0) {
+    ++m_age;
+    if (m_fuseTicks > 0 && (--m_fuseTicks == 0 || m_age >= FLIGHT_TIMEOUT)) {
         TryUseAbility();
         return;
     }
-    ++m_age;
     if (m_state == State::Hit)
         UpdateRestTimers();
+    if (m_state == State::Flying && m_age % 4 == 0)
+        m_world.Effects().AddBirdTrail(m_kind, Position());
     if (IsOutOfBounds() || m_age >= FLIGHT_TIMEOUT || m_stillTicks >= REST_TIME ||
-        (m_slowRollingTicks >= SLOW_ROLL_TIMEOUT && IsClearOfObstacles()))
+        (m_slowRollingTicks >= SLOW_ROLL_TIMEOUT && IsClearOfObstacles())) {
         m_state = State::Done;
+        if (!IsOutOfBounds()) {
+            m_world.Effects().ScatterFeathers(m_kind, Position());
+            m_world.Effects().PlaySound("bird_destroyed", 0.35f);
+        }
+    }
 }
 
 void Bird::UpdateRestTimers() {
@@ -160,12 +174,23 @@ bool Bird::IsOutOfBounds() const {
            position.y > bounds.y + bounds.height;
 }
 
+std::string_view Bird::SelectSprite() const {
+    if (m_fuseTicks > 0) {
+        const auto frame = (FUSE_TIME - m_fuseTicks) * FUSE_FRAMES.size() / FUSE_TIME;
+        return FUSE_FRAMES[frame];
+    }
+    if (m_state == State::Hit && !m_type.damagedSprites.empty())
+        return m_type.damagedSprites.front();
+    if (m_state == State::Flying) {
+        if (m_kind == BirdKind::YELLOW_BIRD && m_usedAbility)
+            return "BIRD_YELLOW_SPECIAL";
+        if (!m_type.flyingSprite.empty())
+            return m_type.flyingSprite;
+    }
+    return m_type.sprite;
+}
+
 void Bird::Draw() const {
-    if (IsDead())
-        return;
-    const auto &sprite = m_state == State::Flying && !m_type.flyingSprite.empty()
-                             ? m_type.flyingSprite
-                             : m_type.sprite;
-    if (!sprite.empty())
-        Resources::Instance().DrawAnchored(sprite, Position(), Angle());
+    if (!IsDead())
+        Resources::Instance().DrawAnchored(SelectSprite(), Position(), Angle());
 }

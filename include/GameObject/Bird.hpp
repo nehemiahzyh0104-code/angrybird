@@ -20,6 +20,7 @@ public:
     void Draw() const override;
 
 private:
+    std::string_view SelectSprite() const;
     void Accelerate();
     void Split();
     void SpawnSplitBird(float angle);

@@ -33,7 +33,13 @@ void Obstacle::OnImpact(const Impact &impact, const GameObject *other) {
     if (impact.speed < MIN_IMPACT_SPEED)
         return;
     const float before = m_health;
+    const auto previousSprite = SelectDamageSprite();
     Damage(CalculateImpactDamage(impact, other));
+    if (m_health < before && !IsDead()) {
+        const auto &sound =
+            previousSprite == SelectDamageSprite() ? m_type.hitSound : m_type.damageSound;
+        m_world.Effects().PlaySound(sound, 0.3f);
+    }
     m_world.AddScore(static_cast<int>((before - m_health) * POINTS_PER_HP));
 }
 
@@ -42,8 +48,11 @@ void Obstacle::Damage(float amount) {
         m_type.material == BlockMaterial::DECORATION)
         return;
     m_health = std::max(0.0f, m_health - amount);
-    if (IsDead())
+    if (IsDead()) {
         m_world.AddScore(m_type.points);
+        m_world.Effects().BreakObstacle(m_type.material, Position());
+        m_world.Effects().PlaySound(m_type.destroyedSound, IsPig() ? 0.6f : 0.4f);
+    }
 }
 
 void Obstacle::Update() {

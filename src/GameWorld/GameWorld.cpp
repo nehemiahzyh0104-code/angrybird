@@ -42,9 +42,11 @@ void GameWorld::Open(std::string_view id) {
     CreateObstacles();
     SettleObstacles();
 
+    m_effects.PlaySound("level_start_military", 0.4f);
     m_queue.assign(m_level.birds.begin(), m_level.birds.end());
     SpawnNextBird();
     m_interface.Initialize(*this);
+    UpdateBackgroundMusic();
 }
 
 void GameWorld::CreateObstacles() {
@@ -72,6 +74,7 @@ void GameWorld::SpawnNextBird() {
     const auto kind = m_queue.front();
     m_queue.pop_front();
     auto bird = std::make_shared<Bird>(*this, kind, m_campaign.BirdType(kind));
+    m_effects.PlaySound(m_campaign.BirdType(kind).selectSound, 0.45f);
     m_currentBird = bird;
     AddObject(bird);
 }
@@ -102,6 +105,10 @@ ActionResult GameWorld::MoveReadyBird(Vector2 position) {
         return {"MoveReadyBird: bird already launched"};
     if (!std::isfinite(position.x) || !std::isfinite(position.y))
         return {"MoveReadyBird: invalid position"};
+    const auto previous = bird->Position();
+    if (previous.x == m_level.sling.x && previous.y == m_level.sling.y &&
+        (position.x != previous.x || position.y != previous.y))
+        m_effects.PlaySound("slingshot_stretched", 0.45f);
     bird->MoveTo(position);
     return {};
 }
@@ -112,7 +119,12 @@ ActionResult GameWorld::LaunchBird(Vector2 velocity) {
     auto bird = m_currentBird.lock();
     if (!bird)
         return {"LaunchBird: no current bird"};
-    return bird->Launch(velocity);
+    const auto result = bird->Launch(velocity);
+    if (result) {
+        m_effects.PlaySound("bird_shot", 0.35f);
+        m_effects.PlaySound(m_campaign.BirdType(bird->Kind()).launchSound, 0.55f);
+    }
+    return result;
 }
 
 ActionResult GameWorld::TryUseAbility() {
@@ -221,19 +233,35 @@ std::weak_ptr<GameObject> GameWorld::FindBody(BodyId id) const {
     return it == m_byBody.end() ? std::weak_ptr<GameObject>{} : it->second;
 }
 
+void GameWorld::ShowExplosion(Vector2 center, float radius) { m_explosion.Start(center, radius); }
+
+void GameWorld::DrawForeground() const {
+    m_effects.Draw(Camera());
+    m_explosion.Draw(Camera());
+    m_interface.DrawForeground(*this);
+}
+
+void GameWorld::UpdateBackgroundMusic() {
+    m_effects.UpdateBackgroundMusic(m_interface.IsSelectingLevel(), m_result, m_level.theme);
+}
+
 LevelStatus GameWorld::Update() {
     if (!m_requestedLevel.empty()) {
         Open(m_requestedLevel);
         return m_result;
     }
+    m_effects.Update();
+    m_explosion.Update();
     m_interface.Update(*this);
-    if (!m_requestedLevel.empty() || m_result != LevelStatus::ONGOING)
-        return m_result;
-
-    SimulateTurn();
-    UpdateLevelResult();
-    if (m_result == LevelStatus::ONGOING)
-        UpdateBirdDelay();
+    if (m_requestedLevel.empty() && m_result == LevelStatus::ONGOING) {
+        SimulateTurn();
+        UpdateLevelResult();
+        if (m_result == LevelStatus::ONGOING)
+            UpdateBirdDelay();
+        else
+            m_effects.FinishLevel(m_result);
+    }
+    UpdateBackgroundMusic();
     return m_result;
 }
 
@@ -305,6 +333,8 @@ void GameWorld::CleanUp() {
     m_objects.clear();
     m_physics.Clear();
     m_level = {};
+    m_explosion = {};
+    m_effects = {};
     m_score = 0;
     m_updating = false;
 }

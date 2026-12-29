@@ -55,6 +55,7 @@ private:
     void CreateObstacles();
     void SettleObstacles();
     void SpawnNextBird();
+    void TrackRemainingBird();
     void SimulateTurn();
     void DispatchImpacts();
     void UpdateObjects();

@@ -3,11 +3,14 @@
 #include "GameObject/Obstacle.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
 
 namespace {
+constexpr std::array BIRD_CYCLE{BirdKind::RED_BIRD, BirdKind::YELLOW_BIRD, BirdKind::BLUE_BIRD,
+                                BirdKind::BLACK_BIRD};
 constexpr int UNUSED_BIRD_POINTS = 10000;
 constexpr int SETTLED_TICKS = SecondsToTicks(0.75f);
 } // namespace
@@ -144,8 +147,10 @@ ActionResult GameWorld::CycleReadyBird(bool dragging) {
         return {"CycleReadyBird: no current bird"};
     if (!bird->IsReady())
         return {"CycleReadyBird: bird already launched"};
-    const auto kind =
-        bird->Kind() == BirdKind::RED_BIRD ? BirdKind::YELLOW_BIRD : BirdKind::RED_BIRD;
+    const auto current = std::find(BIRD_CYCLE.begin(), BIRD_CYCLE.end(), bird->Kind());
+    if (current == BIRD_CYCLE.end())
+        return {"CycleReadyBird: unknown bird kind"};
+    const auto kind = current + 1 == BIRD_CYCLE.end() ? BIRD_CYCLE.front() : *(current + 1);
     m_byBody.erase(Physics::Key(bird->Body()));
     m_objects.remove(bird);
     m_currentBird.reset();
@@ -221,6 +226,8 @@ LevelStatus GameWorld::Update() {
 }
 
 void GameWorld::SimulateTurn() {
+    if (const auto bird = m_currentBird.lock(); bird && bird->IsDead())
+        RemoveDeadObjects();
     m_updating = true;
     m_physics.Step();
     DispatchImpacts();
@@ -228,6 +235,18 @@ void GameWorld::SimulateTurn() {
     m_updating = false;
     m_objects.splice(m_objects.end(), m_pending);
     RemoveDeadObjects();
+    TrackRemainingBird();
+}
+
+void GameWorld::TrackRemainingBird() {
+    if (!m_currentBird.expired())
+        return;
+    for (const auto &object : m_objects) {
+        if (auto bird = std::dynamic_pointer_cast<Bird>(object)) {
+            m_currentBird = bird;
+            return;
+        }
+    }
 }
 
 void GameWorld::DispatchImpacts() {

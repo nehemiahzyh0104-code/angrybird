@@ -1,10 +1,16 @@
 #include "GameObject/Bird.hpp"
 #include "Framework/Resources.hpp"
+#include "GameObject/Obstacle.hpp"
 #include "GameWorld/GameWorld.hpp"
 
 #include <cmath>
 
 constexpr float YELLOW_BOOST = 1.8f;
+constexpr float SPLIT_ANGLE = 12.0f * DEG2RAD;
+constexpr float BLAST_RADIUS = 150.0f;
+constexpr float BLAST_DAMAGE = 140.0f;
+constexpr float BLAST_SPEED = 18.0f;
+constexpr int FUSE_TIME = SecondsToTicks(0.5f);
 constexpr int FLIGHT_TIMEOUT = SecondsToTicks(12);
 constexpr int REST_TIME = SecondsToTicks(0.5f);
 
@@ -33,26 +39,92 @@ ActionResult Bird::Launch(Vector2 velocity) {
 }
 
 ActionResult Bird::TryUseAbility() {
-    if (m_state != State::Flying)
-        return {"TryUseAbility: bird is not in flight"};
-    if (m_kind != BirdKind::YELLOW_BIRD)
-        return {"TryUseAbility: bird has no active ability"};
     if (m_usedAbility)
         return {"TryUseAbility: ability already used"};
-    const auto velocity = Velocity();
-    SetVelocity({velocity.x * YELLOW_BOOST, velocity.y * YELLOW_BOOST});
+    const bool fuseBurning = m_kind == BirdKind::BLACK_BIRD && m_state == State::Hit;
+    if (m_state != State::Flying && !fuseBurning)
+        return {"TryUseAbility: bird is not in flight"};
+
+    switch (m_kind) {
+    case BirdKind::YELLOW_BIRD:
+        Accelerate();
+        break;
+    case BirdKind::BLUE_BIRD:
+        Split();
+        break;
+    case BirdKind::BLACK_BIRD:
+        Explode();
+        break;
+    default:
+        return {"TryUseAbility: bird has no active ability"};
+    }
     m_usedAbility = true;
     return {};
 }
 
+void Bird::Accelerate() {
+    const auto velocity = Velocity();
+    SetVelocity({velocity.x * YELLOW_BOOST, velocity.y * YELLOW_BOOST});
+}
+
+void Bird::Split() {
+    SpawnSplitBird(-SPLIT_ANGLE);
+    SpawnSplitBird(SPLIT_ANGLE);
+}
+
+void Bird::SpawnSplitBird(float angle) {
+    const auto velocity = Velocity();
+    const float cosine = std::cos(angle);
+    const float sine = std::sin(angle);
+    auto bird = std::make_shared<Bird>(m_world, m_kind, m_type);
+    bird->MoveTo(Position());
+    bird->Launch(
+        {velocity.x * cosine - velocity.y * sine, velocity.x * sine + velocity.y * cosine});
+    bird->m_usedAbility = true;
+    bird->m_age = m_age;
+    m_world.AddObject(bird);
+}
+
+void Bird::Explode() {
+    m_state = State::Done;
+    const auto center = Position();
+    const auto &nearby = m_world.PhysicsWorld().QueryCircle(center, BLAST_RADIUS);
+    for (const auto body : nearby)
+        ApplyBlastToObstacle(body, center);
+}
+
+void Bird::ApplyBlastToObstacle(BodyId body, Vector2 center) {
+    const auto object = m_world.FindBody(body).lock();
+    auto *obstacle = dynamic_cast<Obstacle *>(object.get());
+    if (!obstacle || obstacle->IsDead())
+        return;
+    const auto position = obstacle->Position();
+    const float horizontal = position.x - center.x;
+    const float vertical = position.y - center.y;
+    const float distance = std::hypot(horizontal, vertical);
+    const float strength = 1.0f - distance / BLAST_RADIUS;
+    obstacle->Damage(BLAST_DAMAGE * strength);
+    if (obstacle->IsDead() || distance <= 0)
+        return;
+    const float scale = obstacle->Mass() * BLAST_SPEED * strength / distance;
+    obstacle->ApplyImpulse({horizontal * scale, vertical * scale});
+}
+
 void Bird::OnImpact(const Impact &, const GameObject *) {
-    if (m_state == State::Flying)
-        m_state = State::Hit;
+    if (m_state != State::Flying)
+        return;
+    m_state = State::Hit;
+    if (m_kind == BirdKind::BLACK_BIRD)
+        m_fuseTicks = FUSE_TIME;
 }
 
 void Bird::Update() {
     if (IsReady() || IsDead())
         return;
+    if (m_fuseTicks > 0 && --m_fuseTicks == 0) {
+        TryUseAbility();
+        return;
+    }
     ++m_age;
     m_stillTicks = m_state == State::Hit && !Physics::Moving(Body()) ? m_stillTicks + 1 : 0;
     if (IsOutOfBounds() || m_age >= FLIGHT_TIMEOUT || m_stillTicks >= REST_TIME)
@@ -67,6 +139,8 @@ bool Bird::IsOutOfBounds() const {
 }
 
 void Bird::Draw() const {
+    if (IsDead())
+        return;
     const auto &sprite = m_state == State::Flying && !m_type.flyingSprite.empty()
                              ? m_type.flyingSprite
                              : m_type.sprite;

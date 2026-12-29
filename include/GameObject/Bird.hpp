@@ -20,6 +20,11 @@ public:
     void Draw() const override;
 
 private:
+    void Accelerate();
+    void Split();
+    void SpawnSplitBird(float angle);
+    void Explode();
+    void ApplyBlastToObstacle(BodyId body, Vector2 center);
     bool IsOutOfBounds() const;
 
     enum class State { Ready, Flying, Hit, Done };
@@ -27,6 +32,7 @@ private:
     const ObjectType &m_type;
     State m_state = State::Ready;
     bool m_usedAbility = false;
+    int m_fuseTicks = 0;
     int m_age = 0;
     int m_stillTicks = 0;
 };
